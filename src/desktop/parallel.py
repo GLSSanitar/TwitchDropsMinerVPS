@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,7 @@ def launch(
     bind_host: str | None = None,
     source: bool = False,
 ) -> int:
-    """Start another copy of this app, detached, so it outlives a restart of this one."""
+    """Start a child copy that the parent can stop and relaunch on restart."""
     env = {
         **os.environ,
         "TDM_PORT": str(port),
@@ -162,3 +163,32 @@ def terminate(pid: Any) -> None:
     if is_our_copy(pid):
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
+
+
+def stop_managed_instances(instances: list[dict[str, Any]], timeout: float = 10.0) -> None:
+    """Stop VPS child processes on parent shutdown, then force-stop verified stragglers."""
+    if sys.platform != "linux":
+        return
+
+    pids = []
+    for instance in instances:
+        if not (instance.get("spawned") and instance.get("managed")):
+            continue
+        pid = instance.get("pid")
+        if is_our_copy(pid):
+            terminate(pid)
+            pids.append(pid)
+
+    deadline = time.monotonic() + max(timeout, 0)
+    while pids and time.monotonic() < deadline:
+        pids = [pid for pid in pids if is_our_copy(pid)]
+        if pids:
+            time.sleep(0.1)
+
+    kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
+    for pid in pids:
+        if not is_our_copy(pid):
+            continue
+        logger.warning(f"Managed Instance process {pid} did not stop gracefully; forcing shutdown")
+        with contextlib.suppress(OSError):
+            os.kill(pid, kill_signal)

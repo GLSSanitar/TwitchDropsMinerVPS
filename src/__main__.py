@@ -203,6 +203,15 @@ if __name__ == "__main__":
                 logger.debug("Removing signal handlers (Linux)")
                 loop.remove_signal_handler(signal.SIGINT)
                 loop.remove_signal_handler(signal.SIGTERM)
+                if not IS_FROZEN and not _os.environ.get("TDM_SPAWNED"):
+                    from src.desktop import parallel
+
+                    try:
+                        registry = webapp._load_instances_registry()
+                    except (OSError, ValueError) as exc:
+                        logger.error(f"Could not load managed Instances during shutdown: {exc}")
+                    else:
+                        parallel.stop_managed_instances(registry.get("instances", []))
             logger.info("Notifying client of exit")
             if desktop is not None:
                 desktop.stop()

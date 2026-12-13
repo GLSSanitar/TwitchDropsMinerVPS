@@ -143,6 +143,31 @@ class LaunchTests(unittest.TestCase):
             parallel.terminate(None)
         kill.assert_called_once_with(4242, parallel.signal.SIGTERM)
 
+    def test_shutdown_stops_only_managed_vps_children(self):
+        instances = [
+            {"n": 2, "port": 8091, "spawned": True, "managed": True, "pid": 4242},
+            {"n": 3, "port": 8092, "spawned": True, "pid": 4343},
+            {"n": 4, "port": 8093, "base_url": "http://localhost:8093"},
+        ]
+        with (
+            patch.object(parallel.sys, "platform", "linux"),
+            patch.object(parallel, "is_our_copy", side_effect=[True, False]),
+            patch.object(parallel, "terminate") as terminate,
+        ):
+            parallel.stop_managed_instances(instances, timeout=1)
+        terminate.assert_called_once_with(4242)
+
+    def test_shutdown_force_kills_a_verified_child_that_does_not_exit(self):
+        instances = [{"n": 2, "spawned": True, "managed": True, "pid": 4242}]
+        with (
+            patch.object(parallel.sys, "platform", "linux"),
+            patch.object(parallel, "is_our_copy", return_value=True),
+            patch.object(parallel, "terminate"),
+            patch.object(parallel.os, "kill") as kill,
+        ):
+            parallel.stop_managed_instances(instances, timeout=0)
+        kill.assert_called_once_with(4242, getattr(parallel.signal, "SIGKILL", parallel.signal.SIGTERM))
+
 
 class EndpointTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
