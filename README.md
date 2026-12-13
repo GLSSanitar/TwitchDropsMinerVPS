@@ -148,6 +148,8 @@ ProxyPassReverse /acc2/ http://127.0.0.1:8091/
 
 Keep the socket route before the general `/acc2/` route. Set `TDM_HOST=127.0.0.1` for the main process too, and set `ALLOWED_HOSTS` to the public domain (or `PUBLIC_BASE_URL`) before exposing the dashboard. The first-run dashboard password is shared with managed Instances; each process still has its own Twitch login.
 
+To clear the dashboard password and show the first-run setup again, stop the main process and all managed Instances, then run `python main.py --reset-web-password` from the project directory using the same `TDM_DATA_DIR` and `TDM_WEB_AUTH_FILE` environment as the service. This removes only `password` and `setup_done` from the main and managed-instance web config files; Twitch sessions, account data, and other settings are preserved. Start the main process again to show the setup page.
+
 ## 🍓 Raspberry Pi / ARM: integrity helper
 
 Twitch only lets drops be claimed (and campaign details be read) with a Client-Integrity token from a browser it trusts. TDM mints one itself in a throwaway Chrome/Chromium, which works on normal PCs and x86 servers, but a Raspberry Pi's Chromium only ever gets tokens Twitch rejects. Let another machine on your LAN or VPN (e.g. your PC, a NAS or a VPS via Tailscale) mint for it; it needs Chrome or Chromium and a TDM checkout:
