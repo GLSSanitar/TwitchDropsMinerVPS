@@ -6035,7 +6035,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     document.getElementById('system-logout-btn')?.addEventListener('click', () => {
-        window.location.href = '/__auth_logout';
+        window.location.href = API_BASE + '/__auth_logout';
     });
 
     document.getElementById('system-twitch-logout-btn')?.addEventListener('click', async () => {

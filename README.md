@@ -136,7 +136,7 @@ Each account has its own data folder. Add, switch and rename Twitch logins in **
 
 Run the main process on its port (for example `TDM_PORT=8099 TDM_HOST=127.0.0.1 python main.py`). Set a dashboard password during first-run setup, then open **Settings → Accounts → Instances**, enter the second port (for example `8091`) and create the Instance. TDM starts a separate process with isolated cookies/settings, shares the dashboard password, and binds the child process to `127.0.0.1`. The port is editable and shown beside the Instance. Registered child processes are relaunched when the main TDM process starts.
 
-Apache must route the Instance path shown in Settings to its port. For an Instance numbered `2` on port `8091`, add the route inside the HTTPS virtual host (enable `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel`):
+The public browser URL for Instance 2 is `/acc2/?acc=2`; Apache must strip the `/acc2/` prefix and forward the remaining `/` path to port `8091`. If the child process receives `/acc2/` unchanged, it returns `{"detail":"Not Found"}`. Put the specific `/acc2/` routes **before** any catch-all `RewriteRule ^/(.*)$` or `ProxyPass /` rule, or the catch-all will send Instance 2 traffic to the main process. Do not use a catch-all `ws://` rewrite; the HTTP proxy route below supports WebSocket upgrades. Add the route inside the HTTPS virtual host (enable `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel`):
 
 ```apache
 ProxyPreserveHost On
