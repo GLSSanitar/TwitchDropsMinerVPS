@@ -142,9 +142,39 @@ if __name__ == "__main__":
         # Start web server in background
         import os as _os
         _port = int(_os.environ.get("TDM_PORT") or _os.environ.get("PORT") or 8080)
-        _host = desktop.host if desktop is not None else "0.0.0.0"
+        from src.desktop.runtime import default_host
+
+        _host = desktop.host if desktop is not None else default_host()
         logger.info(f"Starting web server on http://{_host}:{_port}")
         web_server_task = asyncio.create_task(webapp.run_server(host=_host, port=_port))
+        if (
+            not IS_FROZEN
+            and sys.platform == "linux"
+            and not _os.environ.get("TDM_SPAWNED")
+        ):
+            from src.desktop import parallel
+
+            registry = webapp._load_instances_registry()
+            main_instance = next(
+                (instance for instance in registry["instances"] if instance.get("n") == 1),
+                None,
+            )
+            if main_instance is None:
+                registry["instances"].append({
+                    "n": 1,
+                    "port": _port,
+                    "label": _os.environ.get("TDM_LABEL", "Account 1"),
+                })
+            else:
+                main_instance["port"] = _port
+                main_instance["label"] = _os.environ.get("TDM_LABEL", main_instance.get("label", "Account 1"))
+            parallel.autostart(
+                registry["instances"],
+                False,
+                instances_file=webapp._INSTANCES_FILE,
+                web_auth_file=webapp._web_auth_file(),
+            )
+            webapp._save_instances_registry(registry)
 
         loop = asyncio.get_running_loop()
         if desktop is not None:

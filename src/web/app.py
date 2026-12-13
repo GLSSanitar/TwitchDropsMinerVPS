@@ -52,9 +52,11 @@ _SESSION_COOKIE = "__tdm_session" + (("_" + _port_env) if _port_env else "")
 
 _DATA_DIR = DATA_DIR
 _WEB_CONFIG_FILE = _DATA_DIR / "web_config.json"
+_WEB_AUTH_FILE = Path(os.environ["TDM_WEB_AUTH_FILE"]) if os.environ.get("TDM_WEB_AUTH_FILE") else None
 _BOT_TOKEN_FILE = _DATA_DIR / "discord_bot_token.json"
 _PAIRINGS_FILE = APP_STATE_DIR / "discord_bot" / "pairings.json"
 _pair_codes: dict[str, dict] = {}  # code -> {token, expires}
+_MAX_VPS_INSTANCES = 2
 
 
 def _idle_watching_status(channel_name: str) -> str:
@@ -108,13 +110,38 @@ def _load_web_config() -> dict:
     return {}
 
 
+def _web_auth_file() -> Path:
+    return _WEB_AUTH_FILE or _WEB_CONFIG_FILE
+
+
 def _save_web_config(config: dict) -> None:
-    _DATA_DIR.mkdir(exist_ok=True)
+    _WEB_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     _WEB_CONFIG_FILE.write_text(json.dumps(config, indent=2))
+    auth_file = _web_auth_file()
+    if auth_file != _WEB_CONFIG_FILE and ("setup_done" in config or "password" in config):
+        auth_config = {}
+        if auth_file.exists():
+            try:
+                auth_config = json.loads(auth_file.read_text())
+            except json.JSONDecodeError:
+                logger.exception("Could not read shared web-auth configuration")
+                raise
+        for key in ("setup_done", "password"):
+            if key in config:
+                auth_config[key] = config[key]
+        auth_file.parent.mkdir(parents=True, exist_ok=True)
+        auth_file.write_text(json.dumps(auth_config, indent=2))
 
 
 def _get_password() -> str:
-    cfg = _load_web_config()
+    cfg = {}
+    auth_file = _web_auth_file()
+    if auth_file.exists():
+        try:
+            cfg = json.loads(auth_file.read_text())
+        except json.JSONDecodeError:
+            logger.exception("Could not read web-auth configuration")
+            raise
     # Config file takes priority over env var once setup is done
     if cfg.get("setup_done"):
         return cfg.get("password", "")
@@ -182,7 +209,20 @@ def _save_bot_token(token: str) -> None:
 
 
 def _is_setup_done() -> bool:
-    return _load_web_config().get("setup_done", False)
+    return bool(_load_web_config().get("setup_done") or _get_shared_auth_config().get("setup_done"))
+
+
+def _get_shared_auth_config() -> dict:
+    auth_file = _web_auth_file()
+    if auth_file == _WEB_CONFIG_FILE:
+        return {}
+    if not auth_file.exists():
+        return {}
+    try:
+        return json.loads(auth_file.read_text())
+    except json.JSONDecodeError:
+        logger.exception("Could not read shared web-auth configuration")
+        raise
 
 
 def _get_push_config() -> dict:
@@ -1376,17 +1416,25 @@ async def test_webhook(request: Request):
 
 
 @app.get("/api/instance")
-async def get_instance():
+async def get_instance(request: Request):
     import os as _eos
     port = int(_eos.environ.get("TDM_PORT") or _eos.environ.get("PORT") or 8080)
-    label = _eos.environ.get("TDM_LABEL", f"Instance {port}")
+    n = int(_eos.environ.get("TDM_INSTANCE_N") or 1)
+    label = _eos.environ.get("TDM_LABEL", f"Account {n}")
     login = None
     try:
         if twitch_client and hasattr(twitch_client._auth_state, "user_login"):
             login = twitch_client._auth_state.user_login
     except Exception:
         pass
-    return {"port": port, "label": label, "login": login}
+    return {
+        "port": port,
+        "label": label,
+        "login": login,
+        "n": n,
+        "url": str(request.base_url).rstrip("/"),
+        "proxy_path": f"/acc{n}" if n > 1 else "/",
+    }
 
 
 @app.get("/api/version")
@@ -2276,17 +2324,14 @@ async def set_push_config(request: Request):
 
 # ==================== Instance Management ====================
 
-_INSTANCES_FILE = _DATA_DIR / "instances.json"
+_INSTANCES_FILE = Path(os.environ.get("TDM_INSTANCES_FILE", _DATA_DIR / "instances.json"))
 _LEGACY_INSTANCES_FILE = APP_STATE_DIR / "instances.json"
 
 
 def _migrate_legacy_instances_file() -> None:
     # instances.json used to live at the repo root, which is neither a
     # git-ignored path (update.sh's "stash custom mods, pull, pop" dance can
-    # conflict on it) nor a Docker volume (./data is the only one mounted) —
-    # so every update or container recreation silently reset manually
-    # registered instances back to the two defaults. Move it under data/,
-    # which is already both git-ignored and volume-mounted.
+    # conflict on it) nor a Docker volume (./data is the only one mounted).
     if _LEGACY_INSTANCES_FILE.exists() and not _INSTANCES_FILE.exists():
         _DATA_DIR.mkdir(exist_ok=True)
         _INSTANCES_FILE.write_text(_LEGACY_INSTANCES_FILE.read_text())
@@ -2308,30 +2353,50 @@ def _autoprovision_enabled() -> bool:
 def _load_instances_registry() -> dict:
     if _INSTANCES_FILE.exists():
         return json.loads(_INSTANCES_FILE.read_text())
-    if IS_FROZEN:
-        return {"instances": [{"n": 1, "port": configured_port(), "label": "Account 1"}]}
-    return {"instances": [
-        {"n": 1, "port": 8080, "data_dir": "data", "pm2_name": "twitchdrops", "label": "Account 1"},
-        {"n": 2, "port": 8082, "data_dir": "data2", "pm2_name": "twitchdrops2", "label": "Account 2"},
-    ]}
+    n = int(os.environ.get("TDM_INSTANCE_N") or 1)
+    instance = {
+        "n": n,
+        "port": configured_port(),
+        "label": os.environ.get("TDM_LABEL") or f"Account {n}",
+    }
+    if n > 1:
+        instance["proxy_path"] = f"/acc{n}"
+    return {"instances": [instance]}
 
 
 def _save_instances_registry(registry: dict) -> None:
+    _INSTANCES_FILE.parent.mkdir(parents=True, exist_ok=True)
     _INSTANCES_FILE.write_text(json.dumps(registry, indent=2) + "\n")
 
 
 @app.get("/api/instances")
 async def get_instances():
     registry = _load_instances_registry()
+    process_spawn_supported = (
+        sys.platform == "linux"
+        and not IS_FROZEN
+        and len(registry.get("instances", [])) < _MAX_VPS_INSTANCES
+    )
     if len(registry.get("instances", [])) >= 3:
         registry["proxy_warning"] = True
     registry["autoprovision_enabled"] = _autoprovision_enabled()
     registry["spawn_supported"] = IS_FROZEN
+    registry["process_spawn_supported"] = process_spawn_supported
+    if process_spawn_supported:
+        taken = {i.get("port") for i in registry.get("instances", [])}
+        registry["suggested_port"] = next(
+            (
+                port for port in range(8091, 8192)
+                if port not in taken and not parallel_accounts.port_in_use(port)
+            ),
+            None,
+        )
     return registry
 
 
 @app.post("/api/instances")
-async def create_instance():
+async def create_instance(request: Request):
+    _browser_session_only(request, "Instance management")
     if not _autoprovision_enabled():
         raise HTTPException(
             status_code=403,
@@ -2361,7 +2426,7 @@ class RegisterInstanceRequest(BaseModel):
 
 
 @app.post("/api/instances/register")
-async def register_instance(req: RegisterInstanceRequest):
+async def register_instance(req: RegisterInstanceRequest, request: Request):
     """Register an already-running instance (any host/port) for tab-switching only.
 
     Unlike POST /api/instances, this never starts a process or touches nginx —
@@ -2369,6 +2434,7 @@ async def register_instance(req: RegisterInstanceRequest):
     to that instance's own origin instead of relying on a reverse-proxy path,
     so it works regardless of how or where that instance is actually hosted.
     """
+    _browser_session_only(request, "Instance management")
     if not (1 <= req.port <= 65535):
         raise HTTPException(status_code=400, detail="Port must be between 1 and 65535")
     host = req.host.strip() or "localhost"
@@ -2380,16 +2446,29 @@ async def register_instance(req: RegisterInstanceRequest):
         "base_url": f"http://{host}:{req.port}",
         "label": (req.label or "").strip() or f"Account {next_n}",
     })
-    _INSTANCES_FILE.write_text(json.dumps(registry, indent=2) + "\n")
+    _save_instances_registry(registry)
     return {"success": True, "instances": instances}
 
 
+class SpawnInstanceRequest(BaseModel):
+    port: int | None = None
+    label: str | None = None
+
+
+async def _wait_for_vps_instance(port: int, pid: int) -> bool:
+    for _ in range(80):
+        if not parallel_accounts.is_our_copy(pid):
+            return False
+        if parallel_accounts.port_in_use(port):
+            return True
+        await asyncio.sleep(0.25)
+    return False
+
+
 @app.post("/api/instances/spawn")
-async def spawn_instance(request: Request):
-    """Desktop app: start another copy of the app as a parallel account and remember it."""
-    _browser_session_only(request, "Parallel accounts")
-    if not IS_FROZEN:
-        raise HTTPException(status_code=400, detail="Parallel accounts can only be started from the Windows/macOS app")
+async def spawn_instance(request: Request, body: SpawnInstanceRequest | None = None):
+    """Start an isolated process for a parallel account, or spawn a desktop copy."""
+    _browser_session_only(request, "Instance management")
     # a cross-site <form> post cannot set this type, and JSON posts need a CORS preflight we never answer
     if not request.headers.get("content-type", "").startswith("application/json"):
         raise HTTPException(status_code=415, detail="Send the request as application/json")
@@ -2397,27 +2476,83 @@ async def spawn_instance(request: Request):
     instances = registry["instances"]
     if sum(1 for i in instances if i.get("spawned")) >= parallel_accounts.MAX_SPAWNED:
         raise HTTPException(status_code=400, detail=f"At most {parallel_accounts.MAX_SPAWNED} parallel accounts")
-    port, data_dir = parallel_accounts.pick_slot(instances)
     next_n = max((i["n"] for i in instances), default=0) + 1
-    entry = {
-        "n": next_n,
-        "port": port,
-        "base_url": f"http://127.0.0.1:{port}",
-        "label": f"Account {next_n}",
-        "spawned": True,
-        "data_dir": str(data_dir),
-    }
-    try:
-        entry["pid"] = parallel_accounts.launch(port, data_dir, entry["label"])
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Could not start the app: {exc}") from exc
-    instances.append(entry)
-    _save_instances_registry(registry)
+    if sys.platform == "linux" and not IS_FROZEN:
+        if len(instances) >= _MAX_VPS_INSTANCES:
+            raise HTTPException(status_code=400, detail="This VPS setup supports two Instances total")
+        if body is None or body.port is None or not 1 <= body.port <= 65535:
+            raise HTTPException(status_code=400, detail="Enter a port between 1 and 65535")
+        if not _get_password():
+            raise HTTPException(
+                status_code=403,
+                detail="Set a dashboard password before starting another web-accessible instance",
+            )
+        port = body.port
+        if any(instance.get("port") == port for instance in instances):
+            raise HTTPException(status_code=409, detail=f"Port {port} is already assigned to an instance")
+        if parallel_accounts.port_in_use(port):
+            raise HTTPException(status_code=409, detail=f"Port {port} is already in use")
+        label = (body.label or "").strip()[:40] or f"Account {next_n}"
+        data_dir = _DATA_DIR / "instances" / str(next_n)
+        entry = {
+            "n": next_n,
+            "port": port,
+            "label": label,
+            "spawned": True,
+            "managed": True,
+            "proxy_path": f"/acc{next_n}",
+            "data_dir": str(data_dir),
+        }
+        instances.append(entry)
+        _save_instances_registry(registry)
+        try:
+            entry["pid"] = parallel_accounts.launch(
+                port,
+                data_dir,
+                label,
+                instances_file=_INSTANCES_FILE,
+                web_auth_file=_web_auth_file(),
+                instance_n=next_n,
+                bind_host="127.0.0.1",
+                source=True,
+            )
+        except OSError as exc:
+            registry["instances"].remove(entry)
+            _save_instances_registry(registry)
+            raise HTTPException(status_code=500, detail=f"Could not start the app: {exc}") from exc
+        _save_instances_registry(registry)
+        if not await _wait_for_vps_instance(port, entry["pid"]):
+            parallel_accounts.terminate(entry["pid"])
+            registry["instances"].remove(entry)
+            _save_instances_registry(registry)
+            raise HTTPException(
+                status_code=500,
+                detail=f"The Instance process did not start listening on port {port}",
+            )
+    elif IS_FROZEN:
+        port, data_dir = parallel_accounts.pick_slot(instances)
+        entry = {
+            "n": next_n,
+            "port": port,
+            "base_url": f"http://127.0.0.1:{port}",
+            "label": f"Account {next_n}",
+            "spawned": True,
+            "data_dir": str(data_dir),
+        }
+        try:
+            entry["pid"] = parallel_accounts.launch(port, data_dir, entry["label"])
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not start the app: {exc}") from exc
+        instances.append(entry)
+        _save_instances_registry(registry)
+    else:
+        raise HTTPException(status_code=400, detail="Process instances can only be started on Linux VPS or in the desktop app")
     return {"success": True, "instances": instances}
 
 
 @app.delete("/api/instances/{n}")
 async def remove_instance(n: int, request: Request):
+    _browser_session_only(request, "Instance management")
     if n == 1:
         raise HTTPException(status_code=400, detail="Cannot remove main instance")
     registry = _load_instances_registry()
@@ -2425,7 +2560,6 @@ async def remove_instance(n: int, request: Request):
     if target is None:
         raise HTTPException(status_code=404, detail="Instance not found")
     if target.get("spawned"):
-        _browser_session_only(request, "Parallel accounts")
         import aiohttp
 
         # No credentials are sent: whatever listens on that port may not be our copy. A copy that

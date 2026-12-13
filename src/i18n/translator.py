@@ -359,7 +359,18 @@ class GUISettings(GUISettingsOptional):
     blacklisted_games_help: str
 
 
-class GUISystem(TypedDict):
+class GUISystemOptional(TypedDict, total=False):
+    vps_port_placeholder: str
+    vps_port_aria: str
+    vps_label_placeholder: str
+    vps_label_aria: str
+    vps_create_start: str
+    vps_proxy_hint: str
+    vps_creating: str
+    vps_started: str
+
+
+class GUISystem(GUISystemOptional):
     header: str
     accounts_header: str
     miner_header: str

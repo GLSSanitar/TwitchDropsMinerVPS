@@ -39,6 +39,7 @@ Twitch Drops Miner is a Python application that automatically mines timed Twitch
 - Session persistence via cookies
 - No stream video/audio download (bandwidth-efficient)
 - Docker-ready for easy deployment
+- Linux VPS deployments can start additional isolated Instance processes from the web dashboard
 
 ## Architecture
 
@@ -60,7 +61,7 @@ src/
 │   └── managers/    # Individual UI managers (status, console, channels, campaigns, inventory, login, settings, cache, broadcaster)
 ├── services/        # Business logic services (channel, inventory, watch, maintenance, message_handlers)
 ├── core/            # Core client (Twitch client)
-├── desktop/         # Windows desktop build only (tray, run at login, single instance, launcher)
+├── desktop/         # Desktop integrations and isolated parallel processes
 ├── exceptions.py    # Custom exceptions
 ├── version.py       # Version string
 └── __main__.py      # Entry point
@@ -133,6 +134,7 @@ lang/                # Translation JSON files (19 languages)
 **src/web/app.py** - FastAPI application:
 
 - REST API endpoints: `/api/status`, `/api/channels`, `/api/campaigns`, `/api/settings`, `/api/login`, `/api/oauth/confirm`, `/api/reload`, `/api/close`, `/api/version`
+- Instance management stores only running/registered Instances; Linux VPS users can start an isolated child process on a chosen port from **Settings → Accounts → Instances**
 - Socket.IO server for real-time bi-directional communication
 - Serves static web frontend from `web/` directory
 - Integrates with WebGUIManager via `set_managers()`
@@ -266,6 +268,7 @@ login_text = _.t["login"]["status"]["logged_in"]  # Returns "Logged in"
 - **src/config/paths.py** - Path management, Docker detection and frozen (PyInstaller) aware locations (`IS_FROZEN`, `RESOURCE_DIR`, `DATA_DIR`, `LOGS_DIR`)
 - **src/config/client_info.py** - Twitch client info (Client-Id, User-Agent)
 - **src/config/settings.py** - Application settings with JSON persistence
+- **src/desktop/parallel.py** - Isolated process launch, stop, and restart support for desktop/VPS Instances
 - **src/exceptions.py** - Custom exceptions (MinerException, ExitRequest, RequestException, RequestInvalid, WebsocketClosed, LoginException, CaptchaRequired, GQLException)
 - **src/utils/** - Helper utilities (string_utils, json_utils, async_helpers, rate_limiter, backoff)
 - **src/i18n/** - Internationalization package with TypedDict schema and Translator class
@@ -338,6 +341,7 @@ source env/bin/activate && python -m pytest tests/
 
 - `tests/test_proxy_settings.py` - Tests for proxy settings configuration
 - `tests/test_verify_proxy.py` - Tests for proxy verification functionality
+- `tests/test_parallel_accounts.py` - Tests for isolated Instance processes and registry behavior
 
 
 ### Manual Testing
@@ -417,12 +421,16 @@ The application uses a web-based interface accessible via browser:
 
 ### Windows Desktop Build
 
-An optional packaging of the same web GUI as a Windows app (not a native GUI). Nothing in `src/desktop/` is used by Docker or source runs.
+An optional packaging of the same web GUI as a Windows app (not a native GUI). Tray, launcher, and single-instance components are for frozen desktop builds; `parallel.py` also supports managed Linux VPS Instances.
 
 - **Build:** `scripts/build_windows.ps1` runs PyInstaller with `packaging/windows/tdm.spec`; output is `dist/TwitchDropsMiner/TwitchDropsMiner.exe`. The `windows-build` workflow does the same on `v*` tags.
 - **Data:** a frozen build stores data, logs and cookies in `%APPDATA%\TwitchDropsMiner` (override with `TDM_DATA_DIR`); bundled `web/`, `lang/` and `scripts/` are read from `RESOURCE_DIR`.
 - **`src/desktop/`:** `autostart.py` (per-user `HKCU\...\Run` entry), `tray.py` (pystray menu), `instance.py` (named-mutex single instance), `login_gate.py` (opens the Twitch login window only while someone is at the PC), `runtime.py` (flags, app-style dashboard window, restart, quit).
 - **Login window:** when the tray build is not logged in at sign-in (`--minimized`), or a login window was closed without logging in, the next login window waits until the user opens the dashboard from the tray. There is no HTTP route for this on purpose.
+
+### Linux VPS Instances
+
+The initial registry contains only the process that is actually running. On Linux, **Settings → Accounts → Instances** can start an additional process on a chosen port. Each child has its own `TDM_DATA_DIR`, shares the dashboard auth file and parent registry, and binds to `127.0.0.1`; Apache routes `/accN/` to its port. The main process relaunches registered children after startup. Set `TDM_PORT` for the main server and configure the Apache route separately.
 
 ### Key Design Decisions
 

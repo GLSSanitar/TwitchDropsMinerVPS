@@ -1,16 +1,26 @@
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
 from src.web import app as web_app
 
 
+def _request():
+    request = MagicMock()
+    request.headers = {}
+    request.client.host = "127.0.0.1"
+    return request
+
+
 class TestInstanceManagement(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.tmp_file = Path("/tmp/test_instances.json")
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.tmp_file = Path(self.tmp_dir.name) / "instances.json"
         self.tmp_file.write_text(json.dumps({"instances": [
             {"n": 1, "port": 8080, "data_dir": "data", "pm2_name": "twitchdrops", "label": "Account 1"},
         ]}))
@@ -20,10 +30,11 @@ class TestInstanceManagement(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self._patcher.stop()
         self.tmp_file.unlink(missing_ok=True)
+        self.tmp_dir.cleanup()
 
     async def test_register_instance_adds_entry_without_touching_pm2(self):
         req = web_app.RegisterInstanceRequest(host="localhost", port=8015, label="Manual A")
-        result = await web_app.register_instance(req)
+        result = await web_app.register_instance(req, _request())
         instances = result["instances"]
         self.assertEqual(len(instances), 2)
         new_entry = instances[1]
@@ -35,21 +46,21 @@ class TestInstanceManagement(unittest.IsolatedAsyncioTestCase):
     async def test_register_instance_rejects_invalid_port(self):
         req = web_app.RegisterInstanceRequest(host="localhost", port=0, label=None)
         with self.assertRaises(HTTPException):
-            await web_app.register_instance(req)
+            await web_app.register_instance(req, _request())
 
     async def test_remove_manual_instance_just_drops_it(self):
         await web_app.register_instance(
-            web_app.RegisterInstanceRequest(host="localhost", port=8016, label=None)
+            web_app.RegisterInstanceRequest(host="localhost", port=8016, label=None),
+            _request(),
         )
-        result = await web_app.remove_instance(2, None)
+        result = await web_app.remove_instance(2, _request())
         self.assertEqual(len(result["instances"]), 1)
 
     async def test_create_instance_fails_clearly_when_script_missing(self):
         # scripts/manage_instance.sh isn't shipped in the Docker image — this
         # must surface a clear error, not a bare subprocess traceback.
-        with patch.object(Path, "exists", return_value=False):
-            with self.assertRaises(HTTPException) as ctx:
-                await web_app.create_instance()
+        with patch.object(Path, "exists", return_value=False), self.assertRaises(HTTPException) as ctx:
+            await web_app.create_instance(_request())
         self.assertIn("Register existing instance", ctx.exception.detail)
 
 
@@ -60,8 +71,9 @@ class TestLegacyInstancesMigration(unittest.TestCase):
     # registered instances back to the two defaults. It now lives under
     # data/, which is both git-ignored and volume-mounted.
     def setUp(self):
-        self.legacy_file = Path("/tmp/test_legacy_instances.json")
-        self.new_file = Path("/tmp/test_new_instances.json")
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.legacy_file = Path(self.tmp_dir.name) / "legacy_instances.json"
+        self.new_file = Path(self.tmp_dir.name) / "instances.json"
         self.legacy_file.unlink(missing_ok=True)
         self.new_file.unlink(missing_ok=True)
         self._legacy_patcher = patch.object(web_app, "_LEGACY_INSTANCES_FILE", self.legacy_file)
@@ -77,6 +89,7 @@ class TestLegacyInstancesMigration(unittest.TestCase):
         self._data_dir_patcher.stop()
         self.legacy_file.unlink(missing_ok=True)
         self.new_file.unlink(missing_ok=True)
+        self.tmp_dir.cleanup()
 
     def test_migrates_custom_instances_from_legacy_location(self):
         custom = {"instances": [
@@ -97,6 +110,16 @@ class TestLegacyInstancesMigration(unittest.TestCase):
     def test_noop_when_no_legacy_file(self):
         web_app._migrate_legacy_instances_file()
         self.assertFalse(self.new_file.exists())
+
+    def test_default_registry_contains_only_the_configured_process(self):
+        with (
+            patch.object(web_app, "_INSTANCES_FILE", self.new_file),
+            patch.dict(os.environ, {"TDM_PORT": "8099", "TDM_INSTANCE_N": ""}),
+        ):
+            registry = web_app._load_instances_registry()
+        self.assertEqual(len(registry["instances"]), 1)
+        self.assertEqual(registry["instances"][0]["port"], 8099)
+        self.assertEqual(registry["instances"][0]["n"], 1)
 
 
 if __name__ == "__main__":
