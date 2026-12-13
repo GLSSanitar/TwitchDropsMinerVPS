@@ -135,13 +135,14 @@ class LaunchTests(unittest.TestCase):
 
     def test_terminate_only_our_own_executable(self):
         with (
-            patch.object(parallel, "_image_path", return_value="/somewhere/else"),
+            patch.object(parallel, "is_our_copy", return_value=False),
             patch.object(parallel.os, "kill") as kill,
         ):
             parallel.terminate(4242)
         kill.assert_not_called()
         with (
-            patch.object(parallel, "_image_path", return_value=sys.executable),
+            patch.object(parallel.sys, "platform", "win32"),
+            patch.object(parallel, "is_our_copy", side_effect=(True, False)),
             patch.object(parallel.os, "kill") as kill,
         ):
             parallel.terminate(4242)

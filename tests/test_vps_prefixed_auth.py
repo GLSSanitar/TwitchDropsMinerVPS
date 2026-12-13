@@ -29,3 +29,20 @@ def test_vps_setup_form_uses_the_instance_proxy_prefix(monkeypatch):
     monkeypatch.setenv("TDM_INSTANCE_N", "2")
 
     assert 'action="/acc2/__setup_post"' in app_module._setup_html()
+
+
+def test_vps_middleware_accepts_prefixed_paths_when_used_directly(monkeypatch):
+    monkeypatch.setenv("TDM_INSTANCE_N", "2")
+    monkeypatch.setattr(app_module, "_is_setup_done", lambda: True)
+    monkeypatch.setattr(app_module, "_get_password", lambda: "dashboard-secret")
+    app_module._LOGIN_ATTEMPTS.clear()
+
+    client = TestClient(app_module.app)
+    response = client.post(
+        "/acc2/__auth_login",
+        data={"password": "dashboard-secret"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/acc2/?acc=2"
+    assert "Path=/acc2" in response.headers["set-cookie"]

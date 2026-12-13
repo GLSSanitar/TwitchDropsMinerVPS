@@ -40,3 +40,4 @@ discord_bot/pairings.json
 *.bak
 venv/
 web_backup_*/
+/.venv

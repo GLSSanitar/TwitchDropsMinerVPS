@@ -526,6 +526,12 @@ def _setup_html(error: str = "") -> str:
 class PasswordAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
+        proxy_prefix = _web_proxy_prefix()
+        if proxy_prefix and (path == proxy_prefix or path.startswith(proxy_prefix + "/")):
+            normalized_path = path[len(proxy_prefix):] or "/"
+            request.scope["path"] = normalized_path
+            request.scope["raw_path"] = normalized_path.encode("utf-8")
+            path = normalized_path
         # First-time setup: redirect everything to setup page
         if not _is_setup_done() and path not in _UNPROTECTED_PATHS:
             return _auth_redirect("/__setup")
