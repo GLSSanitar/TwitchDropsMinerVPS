@@ -130,7 +130,23 @@ The session is saved, so you only log in again when Twitch ends it.
 
 ## 👥 Multi-Account
 
-Each account has its own data folder (`data/accounts/<name>/`). Add, switch and rename accounts in **Settings → System**; **Manage Accounts** in the sidebar shows the whole fleet with bulk actions and shared settings. In the Windows/macOS app, **Settings → Accounts → Instances → Add parallel account** starts another copy of the app in its own window (own port and data folder, relaunched with the app) so several accounts run at the same time. For fully separate processes per account (one port each, e.g. `/acc2/` behind Nginx), see the [Multi-Account wiki page](../../wiki/Multi-Account).
+Each account has its own data folder. Add, switch and rename Twitch logins in **Settings → Accounts**; **Manage Accounts** in the sidebar shows the fleet with bulk actions and shared settings. In the Windows/macOS app, **Instances → Add parallel account** starts another copy in its own window.
+
+### Linux VPS with Apache
+
+Run the main process on its port (for example `TDM_PORT=8099 TDM_HOST=127.0.0.1 python main.py`). Set a dashboard password during first-run setup, then open **Settings → Accounts → Instances**, enter the second port (for example `8091`) and create the Instance. TDM starts a separate process with isolated cookies/settings, shares the dashboard password, and binds the child process to `127.0.0.1`. The port is editable and shown beside the Instance. Registered child processes are relaunched when the main TDM process starts.
+
+Apache must route the Instance path shown in Settings to its port. For an Instance numbered `2` on port `8091`, add the route inside the HTTPS virtual host (enable `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel`):
+
+```apache
+ProxyPreserveHost On
+ProxyPass        /acc2/socket.io/ http://127.0.0.1:8091/socket.io/ upgrade=websocket
+ProxyPassReverse /acc2/socket.io/ http://127.0.0.1:8091/socket.io/
+ProxyPass        /acc2/ http://127.0.0.1:8091/
+ProxyPassReverse /acc2/ http://127.0.0.1:8091/
+```
+
+Keep the socket route before the general `/acc2/` route. Set `TDM_HOST=127.0.0.1` for the main process too, and set `ALLOWED_HOSTS` to the public domain (or `PUBLIC_BASE_URL`) before exposing the dashboard. The first-run dashboard password is shared with managed Instances; each process still has its own Twitch login.
 
 ## 🍓 Raspberry Pi / ARM: integrity helper
 

@@ -763,6 +763,14 @@
                                         <div id="instances-proxy-warning" style="display:none;background:rgba(255,165,0,0.12);border:1px solid rgba(255,165,0,0.4);border-radius:6px;padding:8px 12px;margin-bottom:10px;font-size:.82rem;color:#ffa500">
                                             ⚠️ <strong data-i18n="gui.system.proxy_recommended">Proxy recommended:</strong> <span data-i18n="gui.system.proxy_recommended_text">Running 3+ accounts from one IP increases Twitch ban risk. Add one proxy per account in Settings → Proxy.</span>
                                         </div>
+                                        <div id="server-instance-box" style="display:none;margin-bottom:10px">
+                                            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                                                <input type="number" id="server-instance-port" min="1" max="65535" value="8091" placeholder="port" data-i18n-placeholder="gui.system.vps_port_placeholder" aria-label="Instance port" data-i18n-aria-label="gui.system.vps_port_aria" style="width:100px;padding:5px 8px;font-size:.82rem">
+                                                <input type="text" id="server-instance-label" maxlength="40" placeholder="Account label (optional)" data-i18n-placeholder="gui.system.vps_label_placeholder" aria-label="Account label (optional)" data-i18n-aria-label="gui.system.vps_label_aria" style="width:180px;padding:5px 8px;font-size:.82rem">
+                                                <button type="button" id="start-server-instance-btn" class="btn-primary" style="width:auto;padding:7px 14px;font-size:.85rem" data-i18n="gui.system.vps_create_start">Create and start Instance</button>
+                                            </div>
+                                            <p style="font-size:.78rem;color:var(--text-secondary);margin:5px 0 0" data-i18n="gui.system.vps_proxy_hint">Starts a separate process on this port. Behind Apache, route /accN/ to the shown port.</p>
+                                        </div>
                                         <div id="spawn-instance-box" style="display:none;margin-bottom:10px">
                                             <button id="spawn-instance-btn" class="btn-primary" style="width:auto;padding:7px 14px;font-size:.85rem" data-i18n="gui.system.instance_spawn">Add parallel account</button>
                                             <span style="font-size:.8rem;color:var(--text-secondary);margin-left:8px" data-i18n="gui.system.instance_spawn_hint">Runs another account at the same time in its own window.</span>
@@ -1157,15 +1165,14 @@
 
                             <div class="help-note">
                                 <span class="help-note-icon">➕</span>
-                                <div>Go to <strong>System → Instances</strong> to add or remove accounts from the dashboard — no config files needed. Nginx updates automatically.</div>
+                                <div>Go to <strong>Settings → Accounts → Instances</strong> to add or remove a separate process. On Linux VPS, choose its port; route the shown <code>/accN/</code> path to that port in Apache. On Windows/macOS, use <strong>Add parallel account</strong>.</div>
                             </div>
 
                             <table class="help-table">
                                 <thead><tr><th>Instance</th><th>Port</th><th>URL</th></tr></thead>
                                 <tbody>
-                                    <tr><td>Account 1</td><td><code>8080</code></td><td><code>/</code></td></tr>
-                                    <tr><td>Account 2</td><td><code>8082</code></td><td><code>/acc2/</code></td></tr>
-                                    <tr><td>Account N</td><td><code>8080+(N-1)×2</code></td><td><code>/accN/</code></td></tr>
+                                    <tr><td>Main process</td><td><code>TDM_PORT</code></td><td><code>/</code></td></tr>
+                                    <tr><td>Additional process</td><td><code>Chosen in Settings</code></td><td><code>/accN/</code></td></tr>
                                 </tbody>
                             </table>
 
@@ -1411,8 +1418,8 @@
                             <table class="help-table">
                                 <thead><tr><th>Instance</th><th>Port</th></tr></thead>
                                 <tbody>
-                                    <tr><td>Account 1</td><td><code>8080</code></td></tr>
-                                    <tr><td>Account 2</td><td><code>8082</code></td></tr>
+                                    <tr><td>Main process</td><td><code>Set with TDM_PORT</code></td></tr>
+                                    <tr><td>Additional process</td><td><code>Set in Settings → Accounts → Instances</code></td></tr>
                                 </tbody>
                             </table>
 

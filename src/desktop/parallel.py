@@ -1,4 +1,4 @@
-"""Parallel accounts in the desktop build: more copies of the app, each with its own port and data folder."""
+"""Parallel accounts as isolated app processes with their own ports and data folders."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from src.config.paths import DATA_DIR
+from src.config.paths import DATA_DIR, PROJECT_ROOT
 
 from .runtime import _CREATE_NEW_PROCESS_GROUP, RESTART_PARENT_ENV, RESTARTED_ENV, port_in_use
 
@@ -37,7 +37,18 @@ def pick_slot(instances: list[dict[str, Any]]) -> tuple[int, Path]:
     return port, DATA_DIR.parent / f"TwitchDropsMiner{n}"
 
 
-def launch(port: int, data_dir: Path, label: str, minimized: bool = False) -> int:
+def launch(
+    port: int,
+    data_dir: Path,
+    label: str,
+    minimized: bool = False,
+    *,
+    instances_file: Path | None = None,
+    web_auth_file: Path | None = None,
+    instance_n: int | None = None,
+    bind_host: str | None = None,
+    source: bool = False,
+) -> int:
     """Start another copy of this app, detached, so it outlives a restart of this one."""
     env = {
         **os.environ,
@@ -48,22 +59,58 @@ def launch(port: int, data_dir: Path, label: str, minimized: bool = False) -> in
         SPAWNED_ENV: "1",
         "PYINSTALLER_RESET_ENVIRONMENT": "1",  # a new app, not a child of this one
     }
+    if instances_file is not None:
+        env["TDM_INSTANCES_FILE"] = str(instances_file)
+    if web_auth_file is not None:
+        env["TDM_WEB_AUTH_FILE"] = str(web_auth_file)
+    if instance_n is not None:
+        env["TDM_INSTANCE_N"] = str(instance_n)
+    if bind_host is not None:
+        env["TDM_HOST"] = bind_host
     env.pop(RESTART_PARENT_ENV, None)
     env.pop(RESTARTED_ENV, None)
     # --minimized is only for a start at login; the window flags carry over from this copy
-    args = [sys.executable, *(a for a in sys.argv[1:] if a in _INHERITED_FLAGS), *(["--minimized"] if minimized else [])]
+    if source:
+        args = [sys.executable, str(PROJECT_ROOT / "main.py")]
+        cwd = str(PROJECT_ROOT)
+    else:
+        args = [
+            sys.executable,
+            *(a for a in sys.argv[1:] if a in _INHERITED_FLAGS),
+            *(["--minimized"] if minimized else []),
+        ]
+        cwd = str(data_dir)
     extra: dict[str, Any] = {"creationflags": _CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
     data_dir.mkdir(parents=True, exist_ok=True)  # also its working directory
-    proc = subprocess.Popen(args, env=env, close_fds=True, cwd=str(data_dir), **extra)  # noqa: S603
+    proc = subprocess.Popen(args, env=env, close_fds=True, cwd=cwd, **extra)  # noqa: S603
     logger.info(f"Started parallel account '{label}' on port {port} ({data_dir})")
     return proc.pid
 
 
-def autostart(instances: list[dict[str, Any]], minimized: bool) -> None:
+def autostart(
+    instances: list[dict[str, Any]],
+    minimized: bool,
+    *,
+    instances_file: Path | None = None,
+    web_auth_file: Path | None = None,
+) -> None:
     """Relaunch the spawned copies that are not running (after a reboot or a quit of the whole app)."""
     for inst in instances:
         if inst.get("spawned") and not port_in_use(inst["port"]):
-            inst["pid"] = launch(inst["port"], Path(inst["data_dir"]), inst["label"], minimized)
+            if instances_file is None:
+                inst["pid"] = launch(inst["port"], Path(inst["data_dir"]), inst["label"], minimized)
+            else:
+                inst["pid"] = launch(
+                    inst["port"],
+                    Path(inst["data_dir"]),
+                    inst["label"],
+                    minimized,
+                    instances_file=instances_file,
+                    web_auth_file=web_auth_file,
+                    instance_n=inst["n"],
+                    bind_host="127.0.0.1",
+                    source=True,
+                )
 
 
 def _image_path(pid: int) -> str | None:
@@ -82,6 +129,11 @@ def _image_path(pid: int) -> str | None:
             return buf.value if ok else None
         finally:
             kernel32.CloseHandle(handle)
+    if sys.platform == "linux":
+        try:
+            return os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            return None
     out = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, check=False)  # noqa: S603, S607
     return out.stdout.strip() or None
 
@@ -91,7 +143,19 @@ def is_our_copy(pid: Any) -> bool:
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
         return False
     path = _image_path(pid)
-    return path is not None and os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(sys.executable))
+    if path is None or os.path.normcase(os.path.realpath(path)) != os.path.normcase(os.path.realpath(sys.executable)):
+        return False
+    if sys.platform == "linux":
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:
+            return False
+        return (
+            os.fsencode(str(PROJECT_ROOT / "main.py")) in cmdline
+            and b"TDM_SPAWNED=1" in environ
+        )
+    return True
 
 
 def terminate(pid: Any) -> None:

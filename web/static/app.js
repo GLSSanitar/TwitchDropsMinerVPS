@@ -5178,6 +5178,13 @@ async function loadInstances() {
         // actually works for them (registering an already-running instance).
         const spawnBox = document.getElementById('spawn-instance-box');
         if (spawnBox) spawnBox.style.display = data.spawn_supported ? '' : 'none';
+        const serverBox = document.getElementById('server-instance-box');
+        if (serverBox) serverBox.style.display = data.process_spawn_supported ? '' : 'none';
+        const serverPort = document.getElementById('server-instance-port');
+        if (serverPort && !serverPort.dataset.initialized && data.suggested_port) {
+            serverPort.value = data.suggested_port;
+            serverPort.dataset.initialized = 'true';
+        }
         const addBtn = document.getElementById('add-instance-btn');
         if (addBtn) addBtn.style.display = data.autoprovision_enabled ? '' : 'none';
         const instances = data.instances || [];
@@ -5191,7 +5198,9 @@ async function loadInstances() {
             namePart.textContent = inst.label;
             const portBadge = document.createElement('span');
             portBadge.style.cssText = 'font-size:.75rem;color:var(--text-secondary);background:var(--bg-secondary);padding:2px 7px;border-radius:4px;';
-            portBadge.textContent = inst.base_url ? new URL(instBase(inst)).host : `:${inst.port}`;
+            portBadge.textContent = inst.base_url
+                ? new URL(instBase(inst)).host
+                : `:${inst.port}${inst.proxy_path ? ` · ${inst.proxy_path}/` : ''}`;
             const switchBtn = document.createElement('button');
             switchBtn.className = isActive ? 'btn-secondary' : 'btn-primary';
             switchBtn.style.cssText = 'padding:4px 10px;font-size:.8rem;width:auto;';
@@ -5490,6 +5499,12 @@ function switchAccount(inst) {
     // origin instead of the /accN/ proxy path the pm2+nginx instances use.
     const num = typeof inst === 'object' ? inst.n : inst;
     if (num === ACC_NUM) return;
+    if (typeof inst === 'object' && inst.proxy_path) {
+        const url = new URL(`${inst.proxy_path.replace(/\/+$/, '')}/`, location.origin);
+        url.searchParams.set('acc', String(num));
+        location.href = url.toString();
+        return;
+    }
     if (typeof inst === 'object' && inst.base_url) {
         location.href = instBase(inst);
         return;
@@ -5531,11 +5546,15 @@ async function loadInstanceTabs() {
             btn.dataset.accN = inst.n;
             btn.dataset.accLabel = inst.label;
             btn.textContent = inst.label;
-            btn.title = inst.base_url ? inst.base_url : `Port ${inst.port}`;
+            btn.title = inst.proxy_path
+                ? `${location.origin}${inst.proxy_path}/`
+                : inst.base_url ? inst.base_url : `Port ${inst.port}`;
             btn.onclick = () => switchAccount(inst);
             container.appendChild(btn);
             // fetch login name for this instance
-            const apiPath = inst.base_url
+            const apiPath = inst.proxy_path
+                ? `${inst.proxy_path}/api/instance`
+                : inst.base_url
                 ? `${instBase(inst)}/api/instance`
                 : (inst.n > 1 ? `/acc${inst.n}/api/instance` : '/api/instance');
             fetch(apiPath).then(r => r.json()).then(d => {
@@ -6103,7 +6122,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const btn = document.getElementById('spawn-instance-btn');
         const statusEl = document.getElementById('instances-status');
         btn.disabled = true;
-        const res = await fetch('/api/instances/spawn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const res = await fetch(API_BASE + '/api/instances/spawn', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         if (statusEl) {
             statusEl.style.display = 'block';
             if (res.ok) {
@@ -6114,6 +6133,56 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
         setTimeout(() => { loadInstanceTabs(); loadInstances(); btn.disabled = false; }, 5000);
+    });
+
+    document.getElementById('start-server-instance-btn')?.addEventListener('click', async () => {
+        const btn = document.getElementById('start-server-instance-btn');
+        const portInput = document.getElementById('server-instance-port');
+        const labelInput = document.getElementById('server-instance-label');
+        const statusEl = document.getElementById('instances-status');
+        const port = Number.parseInt(portInput?.value || '', 10);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            if (statusEl) {
+                statusEl.textContent = tr('gui.system.invalid_port', 'Enter a valid port.');
+                statusEl.style.display = 'block';
+            }
+            return;
+        }
+        btn.disabled = true;
+        if (statusEl) {
+            statusEl.textContent = tr('gui.system.vps_creating', 'Creating the Instance and starting its process…');
+            statusEl.style.display = 'block';
+        }
+        try {
+            const res = await fetch(API_BASE + '/api/instances/spawn', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ port, label: labelInput?.value.trim() || null }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || tr('gui.common.failed', 'Failed'));
+            const created = Array.isArray(data.instances)
+                ? data.instances.find(instance => instance.port === port)
+                : null;
+            if (!created) throw new Error(tr('gui.common.failed', 'Failed'));
+            if (statusEl) {
+                statusEl.textContent = tr(
+                    'gui.system.vps_started',
+                    'Instance started on port {port}. Configure Apache to proxy /acc{n}/ to this port.',
+                    { port, n: created.n },
+                );
+                statusEl.style.display = 'block';
+            }
+            if (labelInput) labelInput.value = '';
+            setTimeout(() => { loadInstanceTabs(); loadInstances(); }, 5000);
+        } catch (e) {
+            if (statusEl) {
+                statusEl.textContent = tr('gui.common.error', 'Error: {error}', { error: e.message });
+                statusEl.style.display = 'block';
+            }
+        } finally {
+            btn.disabled = false;
+        }
     });
 
     document.getElementById('add-instance-btn')?.addEventListener('click', async () => {
