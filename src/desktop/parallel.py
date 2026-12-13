@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +82,12 @@ def launch(
         ]
         cwd = str(data_dir)
     extra: dict[str, Any] = {"creationflags": _CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
+    if source and sys.platform == "linux":
+        extra.update(
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     data_dir.mkdir(parents=True, exist_ok=True)  # also its working directory
     proc = subprocess.Popen(args, env=env, close_fds=True, cwd=cwd, **extra)  # noqa: S603
     logger.info(f"Started parallel account '{label}' on port {port} ({data_dir})")
@@ -162,33 +168,61 @@ def is_our_copy(pid: Any) -> bool:
 def terminate(pid: Any) -> None:
     if is_our_copy(pid):
         with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
+            if sys.platform == "linux" and os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
 
 
-def stop_managed_instances(instances: list[dict[str, Any]], timeout: float = 10.0) -> None:
-    """Stop VPS child processes on parent shutdown, then force-stop verified stragglers."""
+def _process_group_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def stop_managed_instances(instances: list[dict[str, Any]], timeout: float = 5.0) -> None:
+    """Stop managed VPS process groups without blocking the parent's event loop."""
     if sys.platform != "linux":
         return
 
-    pids = []
+    targets: list[tuple[int, bool]] = []
     for instance in instances:
         if not (instance.get("spawned") and instance.get("managed")):
             continue
         pid = instance.get("pid")
-        if is_our_copy(pid):
-            terminate(pid)
-            pids.append(pid)
-
-    deadline = time.monotonic() + max(timeout, 0)
-    while pids and time.monotonic() < deadline:
-        pids = [pid for pid in pids if is_our_copy(pid)]
-        if pids:
-            time.sleep(0.1)
-
-    kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
-    for pid in pids:
         if not is_our_copy(pid):
+            logger.warning(f"Could not verify managed Instance process {pid}; leaving it untouched")
             continue
-        logger.warning(f"Managed Instance process {pid} did not stop gracefully; forcing shutdown")
+        try:
+            is_group = os.getpgid(pid) == pid
+        except OSError:
+            continue
+        terminate(pid)
+        targets.append((pid, is_group))
+
+    deadline = asyncio.get_running_loop().time() + max(timeout, 0)
+    while targets and asyncio.get_running_loop().time() < deadline:
+        remaining = []
+        for pid, is_group in targets:
+            still_running = _process_group_exists(pid) if is_group else is_our_copy(pid)
+            if still_running:
+                remaining.append((pid, is_group))
+        targets = remaining
+        if targets:
+            await asyncio.sleep(0.1)
+
+    for pid, is_group in targets:
+        still_running = _process_group_exists(pid) if is_group else is_our_copy(pid)
+        if not still_running:
+            continue
+        logger.warning(f"Managed Instance process group {pid} did not stop gracefully; forcing shutdown")
+        kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
         with contextlib.suppress(OSError):
-            os.kill(pid, kill_signal)
+            if is_group:
+                os.killpg(pid, kill_signal)
+            elif is_our_copy(pid):
+                os.kill(pid, kill_signal)

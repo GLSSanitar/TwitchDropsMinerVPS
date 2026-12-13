@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -62,6 +63,7 @@ class LaunchTests(unittest.TestCase):
         child_data = Path("/app/data/instances/2")
         with (
             patch.object(parallel, "PROJECT_ROOT", project),
+            patch.object(parallel.sys, "platform", "linux"),
             patch.object(parallel.subprocess, "Popen") as popen,
             patch.object(Path, "mkdir"),
         ):
@@ -85,6 +87,9 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(env["TDM_WEB_AUTH_FILE"], str(auth_file))
         self.assertEqual(env["TDM_INSTANCE_N"], "2")
         self.assertEqual(env["TDM_HOST"], "127.0.0.1")
+        self.assertEqual(kwargs["stdin"], parallel.subprocess.DEVNULL)
+        self.assertEqual(kwargs["stdout"], parallel.subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], parallel.subprocess.DEVNULL)
 
     def test_autostart_only_starts_spawned_copies_that_do_not_answer(self):
         instances = [
@@ -151,10 +156,12 @@ class LaunchTests(unittest.TestCase):
         ]
         with (
             patch.object(parallel.sys, "platform", "linux"),
-            patch.object(parallel, "is_our_copy", side_effect=[True, False]),
+            patch.object(parallel, "is_our_copy", return_value=True),
+            patch.object(parallel.os, "getpgid", return_value=4242, create=True),
+            patch.object(parallel.os, "killpg", side_effect=ProcessLookupError, create=True),
             patch.object(parallel, "terminate") as terminate,
         ):
-            parallel.stop_managed_instances(instances, timeout=1)
+            asyncio.run(parallel.stop_managed_instances(instances, timeout=1))
         terminate.assert_called_once_with(4242)
 
     def test_shutdown_force_kills_a_verified_child_that_does_not_exit(self):
@@ -162,11 +169,16 @@ class LaunchTests(unittest.TestCase):
         with (
             patch.object(parallel.sys, "platform", "linux"),
             patch.object(parallel, "is_our_copy", return_value=True),
+            patch.object(parallel.os, "getpgid", return_value=4242, create=True),
             patch.object(parallel, "terminate"),
-            patch.object(parallel.os, "kill") as kill,
+            patch.object(parallel.os, "killpg", create=True) as killpg,
         ):
-            parallel.stop_managed_instances(instances, timeout=0)
-        kill.assert_called_once_with(4242, getattr(parallel.signal, "SIGKILL", parallel.signal.SIGTERM))
+            asyncio.run(parallel.stop_managed_instances(instances, timeout=0))
+        self.assertEqual(killpg.call_count, 2)
+        self.assertEqual(
+            killpg.call_args.args,
+            (4242, getattr(parallel.signal, "SIGKILL", parallel.signal.SIGTERM)),
+        )
 
 
 class EndpointTests(unittest.IsolatedAsyncioTestCase):

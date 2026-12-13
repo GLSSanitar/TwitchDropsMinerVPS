@@ -211,7 +211,7 @@ if __name__ == "__main__":
                     except (OSError, ValueError) as exc:
                         logger.error(f"Could not load managed Instances during shutdown: {exc}")
                     else:
-                        parallel.stop_managed_instances(registry.get("instances", []))
+                        await parallel.stop_managed_instances(registry.get("instances", []))
             logger.info("Notifying client of exit")
             if desktop is not None:
                 desktop.stop()
