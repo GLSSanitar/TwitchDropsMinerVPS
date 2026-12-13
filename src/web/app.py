@@ -50,6 +50,37 @@ if not _port_env and (_os_ck.environ.get("PORT") or "").strip() not in ("", "808
     _port_env = _os_ck.environ["PORT"].strip()
 _SESSION_COOKIE = "__tdm_session" + (("_" + _port_env) if _port_env else "")
 
+
+def _web_instance_number() -> int:
+    raw = os.environ.get("TDM_INSTANCE_N", "").strip()
+    if not raw:
+        return 1
+    try:
+        instance_n = int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid TDM_INSTANCE_N=%r for web auth routing", raw)
+        return 1
+    return instance_n if instance_n > 1 else 1
+
+
+def _web_proxy_prefix() -> str:
+    instance_n = _web_instance_number()
+    return f"/acc{instance_n}" if instance_n > 1 else ""
+
+
+def _auth_redirect(path: str = "/", status_code: int = 302) -> RedirectResponse:
+    instance_n = _web_instance_number()
+    prefix = f"/acc{instance_n}" if instance_n > 1 else ""
+    target = f"{prefix}{path}"
+    if prefix:
+        target += f"?acc={instance_n}"
+    return RedirectResponse(target, status_code=status_code)
+
+
+def _session_cookie_path() -> str:
+    return _web_proxy_prefix() or "/"
+
+
 _DATA_DIR = DATA_DIR
 _WEB_CONFIG_FILE = _DATA_DIR / "web_config.json"
 _WEB_AUTH_FILE = Path(os.environ["TDM_WEB_AUTH_FILE"]) if os.environ.get("TDM_WEB_AUTH_FILE") else None
@@ -457,17 +488,17 @@ def _login_html(error: str = "") -> str:
     return """<!DOCTYPE html>
 <html lang="{html_lang}"><head><meta charset="utf-8"><title>TwitchDropsMiner</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" type="image/x-icon" href="/favicon.ico">
+<link rel="icon" type="image/x-icon" href="{prefix}/favicon.ico">
 <style>{css}</style></head>
 <body><div class="card">
-<img class="logo" src="/logo.png" alt="TwitchDropsMiner">
+<img class="logo" src="{prefix}/logo.png" alt="TwitchDropsMiner">
 <h1>TwitchDropsMiner</h1>
 <p class="subtitle">{subtitle}</p>
 {error}
-<form method="POST" action="/__auth_login">
+<form method="POST" action="{prefix}/__auth_login">
 <input type="password" name="password" placeholder="{password}" autofocus autocomplete="current-password">
 <button class="btn btn-primary" type="submit">{login_button}</button>
-</form></div></body></html>""".format(css=_SHARED_CSS, error=error, **s)
+</form></div></body></html>""".format(css=_SHARED_CSS, error=error, prefix=_web_proxy_prefix(), **s)
 
 
 def _setup_html(error: str = "") -> str:
@@ -475,21 +506,21 @@ def _setup_html(error: str = "") -> str:
     return """<!DOCTYPE html>
 <html lang="{html_lang}"><head><meta charset="utf-8"><title>TwitchDropsMiner – Setup</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" type="image/x-icon" href="/favicon.ico">
+<link rel="icon" type="image/x-icon" href="{prefix}/favicon.ico">
 <style>{css}</style></head>
 <body><div class="card">
-<img class="logo" src="/logo.png" alt="TwitchDropsMiner">
+<img class="logo" src="{prefix}/logo.png" alt="TwitchDropsMiner">
 <h1>{welcome}</h1>
 <p class="subtitle">{setup_subtitle}</p>
 {error}
 <p class="info">{setup_info}</p>
-<form method="POST" action="/__setup_post">
+<form method="POST" action="{prefix}/__setup_post">
 <input type="password" name="password" placeholder="{password_optional}" autocomplete="new-password">
 <input type="password" name="password2" placeholder="{password_repeat}" autocomplete="new-password">
 <button class="btn btn-primary" type="submit" name="action" value="set">{start_with_password}</button>
 <hr>
 <button class="btn btn-ghost" type="submit" name="action" value="skip">{start_without_password}</button>
-</form></div></body></html>""".format(css=_SHARED_CSS, error=error, **s)
+</form></div></body></html>""".format(css=_SHARED_CSS, error=error, prefix=_web_proxy_prefix(), **s)
 
 
 class PasswordAuthMiddleware(BaseHTTPMiddleware):
@@ -497,7 +528,7 @@ class PasswordAuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         # First-time setup: redirect everything to setup page
         if not _is_setup_done() and path not in _UNPROTECTED_PATHS:
-            return RedirectResponse("/__setup", status_code=302)
+            return _auth_redirect("/__setup")
         # Public paths always pass through
         if path in _UNPROTECTED_PATHS or any(path.startswith(p) for p in _UNPROTECTED_PREFIXES):
             response = await call_next(request)
@@ -712,14 +743,14 @@ class PairClaimRequest(BaseModel):
 @app.get("/__setup", response_class=HTMLResponse)
 async def setup_page():
     if _is_setup_done():
-        return RedirectResponse("/", status_code=302)
+        return _auth_redirect()
     return HTMLResponse(_setup_html())
 
 
 @app.post("/__setup_post")
 async def setup_post(request: Request):
     if _is_setup_done():
-        return RedirectResponse("/", status_code=302)
+        return _auth_redirect(status_code=303)
     form = await request.form()
     action = form.get("action", "skip")
     if action == "set":
@@ -730,12 +761,19 @@ async def setup_post(request: Request):
         if pw != pw2:
             return HTMLResponse(_setup_html(f'<p class="err">{_web_auth_strings()["error_password_mismatch"]}</p>'))
         _save_web_config({**_load_web_config(), "setup_done": True, "password": pw})
-        resp = RedirectResponse("/", status_code=303)
-        resp.set_cookie(_SESSION_COOKIE, _new_session_token(), httponly=True, samesite="lax", max_age=_SESSION_MAX_AGE_SECONDS)
+        resp = _auth_redirect(status_code=303)
+        resp.set_cookie(
+            _SESSION_COOKIE,
+            _new_session_token(),
+            httponly=True,
+            samesite="lax",
+            max_age=_SESSION_MAX_AGE_SECONDS,
+            path=_session_cookie_path(),
+        )
         return resp
     else:
         _save_web_config({**_load_web_config(), "setup_done": True, "password": ""})
-        return RedirectResponse("/", status_code=303)
+        return _auth_redirect(status_code=303)
 
 
 # 2026-09-17: ported from upstream TwitchDropsMiner v1.3.0 (#104) after noticing
@@ -771,8 +809,15 @@ async def auth_login_post(request: Request):
     pw = form.get("password", "")
     current_pw = _get_password()
     if current_pw and secrets.compare_digest(pw, current_pw):
-        resp = RedirectResponse("/", status_code=303)
-        resp.set_cookie(_SESSION_COOKIE, _new_session_token(), httponly=True, samesite="lax", max_age=_SESSION_MAX_AGE_SECONDS)
+        resp = _auth_redirect(status_code=303)
+        resp.set_cookie(
+            _SESSION_COOKIE,
+            _new_session_token(),
+            httponly=True,
+            samesite="lax",
+            max_age=_SESSION_MAX_AGE_SECONDS,
+            path=_session_cookie_path(),
+        )
         return resp
     return HTMLResponse(_login_html(f'<p class="err">{_web_auth_strings()["wrong_password"]}</p>'), status_code=401)
 
@@ -780,8 +825,8 @@ async def auth_login_post(request: Request):
 @app.get("/__auth_logout")
 async def auth_logout(request: Request):
     _revoke_session(request.cookies.get(_SESSION_COOKIE, ""))
-    resp = RedirectResponse("/__auth_login_page", status_code=303)
-    resp.delete_cookie(_SESSION_COOKIE)
+    resp = _auth_redirect("/__auth_login_page", status_code=303)
+    resp.delete_cookie(_SESSION_COOKIE, path=_session_cookie_path())
     return resp
 
 
@@ -1951,9 +1996,16 @@ async def change_password(data: PasswordChangeRequest, request: Request):
     from fastapi.responses import JSONResponse
     response = JSONResponse(resp_data)
     if data.new_password:
-        response.set_cookie(_SESSION_COOKIE, _new_session_token(), httponly=True, samesite="lax", max_age=_SESSION_MAX_AGE_SECONDS)
+        response.set_cookie(
+            _SESSION_COOKIE,
+            _new_session_token(),
+            httponly=True,
+            samesite="lax",
+            max_age=_SESSION_MAX_AGE_SECONDS,
+            path=_session_cookie_path(),
+        )
     else:
-        response.delete_cookie(_SESSION_COOKIE)
+        response.delete_cookie(_SESSION_COOKIE, path=_session_cookie_path())
     return response
 
 
@@ -1968,7 +2020,7 @@ async def disable_password(data: PasswordDisableRequest):
     _save_web_config(cfg)
     from fastapi.responses import JSONResponse
     response = JSONResponse({"success": True})
-    response.delete_cookie(_SESSION_COOKIE)
+    response.delete_cookie(_SESSION_COOKIE, path=_session_cookie_path())
     return response
 
 
