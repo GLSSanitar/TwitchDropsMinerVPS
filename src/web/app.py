@@ -526,12 +526,6 @@ def _setup_html(error: str = "") -> str:
 class PasswordAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        proxy_prefix = _web_proxy_prefix()
-        if proxy_prefix and (path == proxy_prefix or path.startswith(proxy_prefix + "/")):
-            normalized_path = path[len(proxy_prefix):] or "/"
-            request.scope["path"] = normalized_path
-            request.scope["raw_path"] = normalized_path.encode("utf-8")
-            path = normalized_path
         # First-time setup: redirect everything to setup page
         if not _is_setup_done() and path not in _UNPROTECTED_PATHS:
             return _auth_redirect("/__setup")
@@ -587,8 +581,34 @@ sio = socketio.AsyncServer(
     async_mode="asgi", cors_allowed_origins=[], logger=False, engineio_logger=False
 )
 
+
+class InstancePathMiddleware:
+    """Strip this Instance's URL prefix for direct and reverse-proxied HTTP/WebSocket requests."""
+
+    def __init__(self, wrapped_app):
+        self.wrapped_app = wrapped_app
+
+    async def __call__(self, scope, receive, send):
+        prefix = _web_proxy_prefix()
+        path = scope.get("path", "")
+        if (
+            scope["type"] in ("http", "websocket")
+            and prefix
+            and (path == prefix or path.startswith(prefix + "/"))
+        ):
+            prefix_bytes = prefix.encode("ascii")
+            normalized_path = path[len(prefix):] or "/"
+            normalized_scope = {**scope, "path": normalized_path}
+            raw_path = scope.get("raw_path")
+            if raw_path is not None:
+                normalized_scope["raw_path"] = raw_path[len(prefix_bytes):] or b"/"
+            await self.wrapped_app(normalized_scope, receive, send)
+            return
+        await self.wrapped_app(scope, receive, send)
+
+
 # Wrap with ASGI app
-socket_app = HostGuardMiddleware(socketio.ASGIApp(sio, app))
+socket_app = InstancePathMiddleware(HostGuardMiddleware(socketio.ASGIApp(sio, app)))
 
 # Global references (set by main.py)
 gui_manager: WebGUIManager | None = None

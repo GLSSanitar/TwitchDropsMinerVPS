@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 import aiohttp
 
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger("TwitchDrops")
+_T = TypeVar("_T")
 
 # How long to wait before offering a fresh login browser after an attempt
 # timed out, was cancelled, or could not start at all (see _browser_login).
@@ -121,17 +123,17 @@ class _AuthState:
                     "waiting_for_user",
                     "You're not logged in to Twitch. Press \"Log in to Twitch\" in the dashboard.",
                 )
-            await login_gate.wait()
+            await self._await_or_exit(login_gate.wait())
             self._raise_if_exiting()  # Quit also releases a waiting gate
             manager = BrowserLoginManager()
             browser_login.set_active_manager(manager)
             deferred = False
             try:
-                if await manager.start() == "local":
+                if await self._await_or_exit(manager.start()) == "local":
                     await login_form.start_browser_login_local()
                 else:
                     await login_form.start_browser_login_remote()
-                cookies = await manager.wait_for_cookie()
+                cookies = await self._await_or_exit(manager.wait_for_cookie())
                 self.device_id = cookies["unique_id"] or self.device_id
                 self.access_token = cookies["auth-token"]
                 return self.access_token
@@ -154,15 +156,44 @@ class _AuthState:
                 await manager.stop()
             self._raise_if_exiting()
             if not deferred:
-                await asyncio.sleep(BROWSER_LOGIN_RETRY_DELAY_SEC)
+                await self._await_or_exit(asyncio.sleep(BROWSER_LOGIN_RETRY_DELAY_SEC))
+
+    async def _await_or_exit(self, awaitable: Awaitable[_T]) -> _T:
+        """Interrupt a login wait as soon as the application is asked to close."""
+        shutdown_event = getattr(self._twitch, "_shutdown_event", None)
+        if not isinstance(shutdown_event, asyncio.Event):
+            return await awaitable
+
+        operation = asyncio.ensure_future(awaitable)
+        shutdown = asyncio.create_task(shutdown_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (operation, shutdown),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if shutdown in done:
+                operation.cancel()
+                await asyncio.gather(operation, return_exceptions=True)
+                from src.exceptions import ExitRequest
+
+                raise ExitRequest()
+            return await operation
+        finally:
+            for task in (operation, shutdown):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(operation, shutdown, return_exceptions=True)
 
     def _raise_if_exiting(self) -> None:
-        """Stop retrying logins once the user asked the miner to quit (tray -> Quit)."""
+        """Stop retrying logins once the user asked the miner to quit."""
         from src.config import State
-        from src.desktop.login_gate import login_gate
         from src.exceptions import ExitRequest
 
-        if login_gate.enabled and getattr(self._twitch, "_state", None) is State.EXIT:
+        shutdown_event = getattr(self._twitch, "_shutdown_event", None)
+        if (
+            isinstance(shutdown_event, asyncio.Event)
+            and shutdown_event.is_set()
+        ) or getattr(self._twitch, "_state", None) is State.EXIT:
             raise ExitRequest()
 
     @staticmethod

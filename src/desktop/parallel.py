@@ -181,6 +181,23 @@ def _process_group_exists(pgid: int) -> bool:
         return False
     except PermissionError:
         return True
+    if sys.platform == "linux":
+        states = []
+        try:
+            processes = list(Path("/proc").iterdir())
+        except OSError:
+            return True
+        for process in processes:
+            if not process.name.isdecimal():
+                continue
+            try:
+                fields = (process / "stat").read_text().rsplit(")", 1)[1].split()
+                if int(fields[2]) == pgid:
+                    states.append(fields[0])
+            except (IndexError, OSError, ValueError):
+                continue
+        if states:
+            return any(state not in {"Z", "X"} for state in states)
     return True
 
 

@@ -5493,12 +5493,28 @@ function instBase(inst) {
     return inst.base_url.startsWith(':') ? `${location.protocol}//${location.hostname}${inst.base_url}` : inst.base_url;
 }
 
+function localSpawnedInstanceBase(inst) {
+    const port = Number(inst.port);
+    if (!inst.spawned || !Number.isInteger(port) || port < 1 || port > 65535 || location.protocol !== 'http:') return '';
+    if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname)) return '';
+    const url = new URL(location.origin);
+    url.port = String(port);
+    return url.origin;
+}
+
 function switchAccount(inst) {
     // Manually-registered instances (arbitrary host/port, no reverse-proxy path
     // set up for them) are switched to by navigating straight to their own
     // origin instead of the /accN/ proxy path the pm2+nginx instances use.
     const num = typeof inst === 'object' ? inst.n : inst;
     if (num === ACC_NUM) return;
+    const localBase = typeof inst === 'object' ? localSpawnedInstanceBase(inst) : '';
+    if (localBase && inst.proxy_path) {
+        const url = new URL(`${inst.proxy_path.replace(/\/+$/, '')}/`, localBase);
+        url.searchParams.set('acc', String(num));
+        location.href = url.toString();
+        return;
+    }
     if (typeof inst === 'object' && inst.proxy_path) {
         const url = new URL(`${inst.proxy_path.replace(/\/+$/, '')}/`, location.origin);
         url.searchParams.set('acc', String(num));
@@ -5546,21 +5562,29 @@ async function loadInstanceTabs() {
             btn.dataset.accN = inst.n;
             btn.dataset.accLabel = inst.label;
             btn.textContent = inst.label;
-            btn.title = inst.proxy_path
+            const localBase = localSpawnedInstanceBase(inst);
+            btn.title = localBase && inst.proxy_path
+                ? `${localBase}${inst.proxy_path}/`
+                : inst.proxy_path
                 ? `${location.origin}${inst.proxy_path}/`
                 : inst.base_url ? inst.base_url : `Port ${inst.port}`;
             btn.onclick = () => switchAccount(inst);
             container.appendChild(btn);
             // fetch login name for this instance
-            const apiPath = inst.proxy_path
+            const localApiBase = localBase === location.origin ? localBase : '';
+            const apiPath = localBase
+                ? (localApiBase ? `${localApiBase}${inst.proxy_path}/api/instance` : '')
+                : inst.proxy_path
                 ? `${inst.proxy_path}/api/instance`
                 : inst.base_url
                 ? `${instBase(inst)}/api/instance`
                 : (inst.n > 1 ? `/acc${inst.n}/api/instance` : '/api/instance');
-            fetch(apiPath).then(r => r.json()).then(d => {
-                if (d.login) _accLogins[inst.n] = d.login;
-                applyUsernameVisibility();
-            }).catch(() => {});
+            if (apiPath) {
+                fetch(apiPath).then(r => r.json()).then(d => {
+                    if (d.login) _accLogins[inst.n] = d.login;
+                    applyUsernameVisibility();
+                }).catch(() => {});
+            }
         });
         applyUsernameVisibility();
     } catch(e) {

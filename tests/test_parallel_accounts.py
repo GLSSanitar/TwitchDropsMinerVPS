@@ -171,15 +171,24 @@ class LaunchTests(unittest.TestCase):
             patch.object(parallel.sys, "platform", "linux"),
             patch.object(parallel, "is_our_copy", return_value=True),
             patch.object(parallel.os, "getpgid", return_value=4242, create=True),
+            patch.object(parallel, "_process_group_exists", return_value=True),
             patch.object(parallel, "terminate"),
             patch.object(parallel.os, "killpg", create=True) as killpg,
         ):
             asyncio.run(parallel.stop_managed_instances(instances, timeout=0))
-        self.assertEqual(killpg.call_count, 2)
-        self.assertEqual(
-            killpg.call_args.args,
-            (4242, getattr(parallel.signal, "SIGKILL", parallel.signal.SIGTERM)),
+        killpg.assert_called_once_with(
+            4242,
+            getattr(parallel.signal, "SIGKILL", parallel.signal.SIGTERM),
         )
+
+    def test_process_group_with_only_zombies_is_not_running(self):
+        stat = "4242 (python) Z 1 4242 4242 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+        with (
+            patch.object(parallel.os, "killpg"),
+            patch.object(Path, "iterdir", return_value=[Path("/proc/4242")]),
+            patch.object(Path, "read_text", return_value=stat),
+        ):
+            self.assertFalse(parallel._process_group_exists(4242))
 
 
 class EndpointTests(unittest.IsolatedAsyncioTestCase):

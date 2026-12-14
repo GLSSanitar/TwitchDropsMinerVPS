@@ -136,7 +136,9 @@ Each account has its own data folder. Add, switch and rename Twitch logins in **
 
 Run the main process on its port (for example `TDM_PORT=8099 TDM_HOST=127.0.0.1 python main.py`). Set a dashboard password during first-run setup, then open **Settings → Accounts → Instances**, enter the second port (for example `8091`) and create the Instance. TDM starts a separate process with isolated cookies/settings, shares the dashboard password, and binds the child process to `127.0.0.1`. The port is editable and shown beside the Instance. Registered child processes are relaunched when the main TDM process starts.
 
-The public browser URL for Instance 2 is `/acc2/?acc=2`; Apache must strip the `/acc2/` prefix and forward the remaining `/` path to port `8091`. If the child process receives `/acc2/` unchanged, it returns `{"detail":"Not Found"}`. Put the specific `/acc2/` routes **before** any catch-all `RewriteRule ^/(.*)$` or `ProxyPass /` rule, or the catch-all will send Instance 2 traffic to the main process. Do not use a catch-all `ws://` rewrite; the HTTP proxy route below supports WebSocket upgrades. Add the route inside the HTTPS virtual host (enable `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel`):
+The public browser URL for Instance 2 is `/acc2/?acc=2`; Apache must route that prefix to port `8091`. The child accepts the `/acc2/` prefix either stripped by Apache or forwarded unchanged. Put the specific `/acc2/` routes **before** any catch-all `RewriteRule ^/(.*)$` or `ProxyPass /` rule, or the catch-all will send Instance 2 traffic to the main process. Do not use a catch-all `ws://` rewrite; the HTTP proxy route below supports WebSocket upgrades. Add the route inside the HTTPS virtual host (enable `mod_proxy`, `mod_proxy_http`, and `mod_proxy_wstunnel`):
+
+When opening the dashboard on `http://localhost` or `http://127.0.0.1`, the account switcher connects directly to the managed Instance port, so a reverse proxy is not needed for local use. A public hostname still requires the reverse-proxy routes below.
 
 ```apache
 ProxyPreserveHost On
@@ -149,6 +151,14 @@ ProxyPassReverse /acc2/ http://127.0.0.1:8091/
 Keep the socket route before the general `/acc2/` route. Set `TDM_HOST=127.0.0.1` for the main process too, and set `ALLOWED_HOSTS` to the public domain (or `PUBLIC_BASE_URL`) before exposing the dashboard. The first-run dashboard password is shared with managed Instances; each process still has its own Twitch login.
 
 To clear the dashboard password and show the first-run setup again, stop the main process and all managed Instances, then run `python main.py --reset-web-password` from the project directory using the same `TDM_DATA_DIR` and `TDM_WEB_AUTH_FILE` environment as the service. This removes only `password` and `setup_done` from the main and managed-instance web config files; Twitch sessions, account data, and other settings are preserved. Start the main process again to show the setup page.
+
+### Resetting for a fresh VPS deployment
+
+To erase persisted application state and return TDM to its first-run defaults, stop the main process and all managed Instances, then run `python main.py --factory-reset`. Type `RESET` when prompted. For a non-interactive terminal, use `python main.py --factory-reset --yes`.
+
+The command refuses to proceed while the configured main port or a spawned Instance port is listening. It clears everything inside `TDM_DATA_DIR` (including Twitch sessions/cookies, account settings, backups, dashboard configuration, and the managed Instances registry), removes the legacy Instances registry and Discord pairings, and clears dashboard password/setup fields from an external `TDM_WEB_AUTH_FILE`. Other fields in that external auth file are preserved. It does not remove source files, the Python environment, `.env` files outside `TDM_DATA_DIR`, or logs stored outside `TDM_DATA_DIR`. Use only an app-specific `TDM_DATA_DIR`: all of its contents are deleted.
+
+Run this once before starting the deployment on the new VPS, with the same data/auth/registry environment variables used by the service. Then configure the host/IP and proxy settings for that VPS (for example `TDM_HOST`, `TDM_PORT`, `ALLOWED_HOSTS`, and `PUBLIC_BASE_URL`) before launching TDM. The reset does not alter environment variables or network configuration.
 
 ## 🍓 Raspberry Pi / ARM: integrity helper
 

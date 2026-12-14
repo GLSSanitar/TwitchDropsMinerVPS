@@ -37,7 +37,7 @@ def test_vps_middleware_accepts_prefixed_paths_when_used_directly(monkeypatch):
     monkeypatch.setattr(app_module, "_get_password", lambda: "dashboard-secret")
     app_module._LOGIN_ATTEMPTS.clear()
 
-    client = TestClient(app_module.app)
+    client = TestClient(app_module.socket_app)
     response = client.post(
         "/acc2/__auth_login",
         data={"password": "dashboard-secret"},
@@ -46,3 +46,15 @@ def test_vps_middleware_accepts_prefixed_paths_when_used_directly(monkeypatch):
     assert response.status_code == 303
     assert response.headers["location"] == "/acc2/?acc=2"
     assert "Path=/acc2" in response.headers["set-cookie"]
+
+
+def test_vps_socketio_accepts_prefixed_polling_path(monkeypatch):
+    monkeypatch.setenv("TDM_INSTANCE_N", "2")
+
+    client = TestClient(app_module.socket_app)
+    response = client.get(
+        "/acc2/socket.io/?EIO=4&transport=polling&t=instance-path-test"
+    )
+
+    assert response.status_code == 200
+    assert response.text.startswith("0")

@@ -1,8 +1,10 @@
+import asyncio
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.auth.auth_state import _AuthState
+from src.exceptions import ExitRequest
 
 
 class TestBrowserLoginIntegration(unittest.IsolatedAsyncioTestCase):
@@ -84,6 +86,32 @@ class TestBrowserLoginIntegration(unittest.IsolatedAsyncioTestCase):
 
             with self.assertRaises(RuntimeError):
                 await auth_state._browser_login()
+
+            instance.stop.assert_awaited_once()
+
+    async def test_browser_login_exits_when_shutdown_is_requested_while_waiting(self):
+        mock_twitch = MagicMock()
+        mock_twitch._shutdown_event = asyncio.Event()
+        mock_twitch.gui.login.start_browser_login_remote = AsyncMock()
+        auth_state = _AuthState(mock_twitch)
+        login_waiting = asyncio.Event()
+
+        async def wait_for_cookie():
+            login_waiting.set()
+            await asyncio.Event().wait()
+
+        with patch("src.auth.browser_login.BrowserLoginManager") as MockManager:
+            instance = MockManager.return_value
+            instance.start = AsyncMock(return_value="remote")
+            instance.wait_for_cookie = AsyncMock(side_effect=wait_for_cookie)
+            instance.stop = AsyncMock()
+
+            login_task = asyncio.create_task(auth_state._browser_login())
+            await login_waiting.wait()
+            mock_twitch._shutdown_event.set()
+
+            with self.assertRaises(ExitRequest):
+                await login_task
 
             instance.stop.assert_awaited_once()
 

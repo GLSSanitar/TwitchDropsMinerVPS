@@ -482,12 +482,15 @@ class LoginLoopExitTests(unittest.TestCase):
                 self._auth(State.EXIT)._raise_if_exiting()
             self._auth(State.INVENTORY_FETCH)._raise_if_exiting()  # not quitting: keeps going
 
-    def test_source_and_docker_runs_are_not_affected(self):
+    def test_non_exit_state_keeps_login_loop_running_without_tray(self):
         from src.config import State
         from src.desktop.login_gate import login_gate
+        from src.exceptions import ExitRequest
 
         self.assertFalse(login_gate.enabled)
-        self._auth(State.EXIT)._raise_if_exiting()  # no new behaviour outside the tray app
+        self._auth(State.INVENTORY_FETCH)._raise_if_exiting()
+        with self.assertRaises(ExitRequest):
+            self._auth(State.EXIT)._raise_if_exiting()
 
 
 class HiddenIntegrityWindowTests(unittest.TestCase):
